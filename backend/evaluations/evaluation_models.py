@@ -39,4 +39,7 @@ class EvaluationResult:
     context_recall: float | None = None
     cosine_similarity: float | None = None
     rouge_l: float | None = None
+    recall_at_k: float | None = None
+    precision_at_k: float | None = None
+    mrr: float | None = None
     metadata: dict[str, Any] = field(default_factory=dict)

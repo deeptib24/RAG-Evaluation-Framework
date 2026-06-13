@@ -9,13 +9,13 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timezone
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from time import perf_counter
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 from uuid import uuid4
-from dataclasses import asdict 
 
+from services.chunking_strategies import create_chunking_strategy
 from services.document_processor import DocumentProcessor
 from services.rag_service import RAGService
 from services.vector_store import VectorStore, VectorStoreConfig
@@ -24,8 +24,13 @@ from evaluations.evaluation_models import (
     EvaluationResult,
 	EvaluationSample,
 )
+from evaluations.retrieval_metrics_evaluator import RetrievalMetricsEvaluator
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
+
+ChunkingStrategyName = Literal["fixed", "recursive", "semantic"]
+SUPPORTED_CHUNKING_STRATEGIES = frozenset({"fixed", "recursive", "semantic"})
+
 
 @dataclass
 class ExperimentResult:
@@ -51,6 +56,43 @@ class ExperimentConfig:
 	top_k: int
 	embedding_model: str
 	retriever_type: str
+	chunking_strategy: ChunkingStrategyName = "recursive"
+
+	def __post_init__(self) -> None:
+		if self.chunking_strategy not in SUPPORTED_CHUNKING_STRATEGIES:
+			raise ValueError(
+				"chunking_strategy must be one of: fixed, recursive, semantic"
+			)
+
+
+def build_chunking_strategy_matrix(
+	chunk_sizes: Sequence[int],
+	chunk_overlap: int,
+	top_k: int,
+	embedding_model: str,
+	retriever_type: str,
+	strategies: Sequence[ChunkingStrategyName] = (
+		"fixed",
+		"recursive",
+		"semantic",
+	),
+) -> list[ExperimentConfig]:
+	"""Build comparable configurations across chunking strategies."""
+	return [
+		ExperimentConfig(
+			experiment_name=f"{strategy}_{chunk_size}",
+			chunk_size=chunk_size,
+			chunk_overlap=chunk_overlap,
+			top_k=top_k,
+			embedding_model=embedding_model,
+			retriever_type=retriever_type,
+			chunking_strategy=strategy,
+		)
+		for chunk_size in chunk_sizes
+		for strategy in strategies
+	]
+
+
 @dataclass(frozen=True)
 class ExperimentRunnerConfig:
 	"""Configuration for experiment execution."""
@@ -71,6 +113,7 @@ class ExperimentRunner:
 		self._document_processor = document_processor or DocumentProcessor()
 		self._vector_store = vector_store or VectorStore()
 		self._rag_service = rag_service or RAGService(vector_store=self._vector_store)
+		self._retrieval_metrics_evaluator = RetrievalMetricsEvaluator()
 		self._config = config or ExperimentRunnerConfig()
 	def _validate_evaluation_dataset(
 		self,
@@ -99,6 +142,7 @@ class ExperimentRunner:
 		chunk_size: int,
 		chunk_overlap: int,
 		top_k: int | None = None,
+		chunking_strategy: str = "recursive",
 	) -> list[EvaluationResult]:
 		"""Run the full evaluation workflow for a document.
 
@@ -128,6 +172,7 @@ class ExperimentRunner:
 			top_k=resolved_top_k,
 			embedding_model=getattr(getattr(self._vector_store, "_config", None), "embedding_model_name", "unknown"),
 			retriever_type="vector_store",
+			chunking_strategy=chunking_strategy,
 		)
 		return self._run_single_experiment(pdf_path, normalized_dataset, experiment_config)
 		resolved_top_k = top_k if top_k is not None else self._config.default_top_k
@@ -287,11 +332,14 @@ class ExperimentRunner:
 		try:
 			results_dir.mkdir(parents=True, exist_ok=True)
 			with file_path.open("w", encoding="utf-8") as handle:
-				serializable_results = []
-
-				for result in results["experiments"]:
-					serializable_results.append(asdict(result))
-		except OSError as exc:
+				json.dump(
+					results,
+					handle,
+					indent=4,
+					ensure_ascii=False,
+					default=_serialize_result_value,
+				)
+		except (OSError, TypeError, ValueError) as exc:
 			logger.exception("Failed to save experiment results to '%s'", file_path)
 			raise RuntimeError(f"Failed to save experiment results to '{file_path}'") from exc
 
@@ -322,6 +370,7 @@ class ExperimentRunner:
 				experiment_config.chunk_size,
 				experiment_config.chunk_overlap,
 				experiment_config.embedding_model,
+				experiment_config.chunking_strategy,
 			)
 			vector_store = self._build_vector_store(experiment_config.embedding_model)
 			self._reset_and_store_chunks(vector_store, text_chunks, pdf_path)
@@ -337,8 +386,7 @@ class ExperimentRunner:
 					rag_service,
 				)
 
-				results.append(
-					EvaluationResult(
+				evaluation_result = EvaluationResult(
 						question=sample.question,
 						expected_answer=sample.expected_answer,
 						generated_answer=result.answer,
@@ -353,11 +401,21 @@ class ExperimentRunner:
 							"top_k": experiment_config.top_k,
 							"embedding_model": experiment_config.embedding_model,
 							"retriever_type": experiment_config.retriever_type,
+							"chunking_strategy": experiment_config.chunking_strategy,
 							"experiment_id": experiment_id,
 							"timestamp": timestamp,
 						},
 					)
+				retrieval_metrics = self._retrieval_metrics_evaluator.evaluate(
+					retrieved_chunks=result.retrieved_context,
+					expected_answer=sample.expected_answer,
+					question=sample.question,
+					k=experiment_config.top_k,
 				)
+				evaluation_result.recall_at_k = retrieval_metrics["recall_at_k"]
+				evaluation_result.precision_at_k = retrieval_metrics["precision_at_k"]
+				evaluation_result.mrr = retrieval_metrics["mrr"]
+				results.append(evaluation_result)
 
 			logger.info("Experiment '%s' completed with %d results", experiment_config.experiment_name, len(results))
 			return results
@@ -388,6 +446,11 @@ class ExperimentRunner:
 			raise ValueError("embedding_model must be a non-empty string")
 		if not experiment_config.retriever_type or not experiment_config.retriever_type.strip():
 			raise ValueError("retriever_type must be a non-empty string")
+		create_chunking_strategy(
+			experiment_config.chunking_strategy,
+			experiment_config.chunk_size,
+			experiment_config.chunk_overlap,
+		)
 
 	def _build_vector_store(self, embedding_model: str) -> VectorStore:
 		"""Create a vector store configured for the requested embedding model."""
@@ -432,6 +495,7 @@ class ExperimentRunner:
 		chunk_size: int,
 		chunk_overlap: int,
 		embedding_model: str,
+		chunking_strategy: str = "recursive",
 	) -> list[str]:
 		"""Extract text and split it into chunks."""
 		logger.info("Processing PDF '%s'", pdf_path)
@@ -440,6 +504,7 @@ class ExperimentRunner:
 			text,
 			chunk_size=chunk_size,
 			chunk_overlap=chunk_overlap,
+			chunking_strategy=chunking_strategy,
 		)
 		if not chunks:
 			raise RuntimeError("No chunks were created from the PDF")
@@ -543,6 +608,24 @@ class ExperimentRunner:
 				if total_questions
 				else 0.0
 			)
+		average_recall_at_k = (
+			sum(result.recall_at_k or 0.0 for result in experiment_results)
+			/ total_questions
+			if total_questions
+			else 0.0
+		)
+		average_precision_at_k = (
+			sum(result.precision_at_k or 0.0 for result in experiment_results)
+			/ total_questions
+			if total_questions
+			else 0.0
+		)
+		mean_reciprocal_rank = (
+			sum(result.mrr or 0.0 for result in experiment_results)
+			/ total_questions
+			if total_questions
+			else 0.0
+		)
 		return {
 			"experiment_name": experiment_config.experiment_name,
 			"chunk_size": experiment_config.chunk_size,
@@ -550,8 +633,12 @@ class ExperimentRunner:
 			"top_k": experiment_config.top_k,
 			"embedding_model": experiment_config.embedding_model,
 			"retriever_type": experiment_config.retriever_type,
+			"chunking_strategy": experiment_config.chunking_strategy,
 			"average_retrieval_time": average_retrieval_time,
 			"average_generation_time": average_generation_time,
+			"average_recall_at_k": average_recall_at_k,
+			"average_precision_at_k": average_precision_at_k,
+			"mean_reciprocal_rank": mean_reciprocal_rank,
 			"total_questions_processed": total_questions,
 		}
 
@@ -590,3 +677,10 @@ class ExperimentRunner:
 		experiment_id = str(uuid4())
 		timestamp = datetime.now(timezone.utc).isoformat()
 		return experiment_id, timestamp
+
+
+def _serialize_result_value(value: Any) -> Any:
+	"""Convert dataclass result objects into JSON-compatible dictionaries."""
+	if is_dataclass(value) and not isinstance(value, type):
+		return asdict(value)
+	raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")

@@ -3,3 +3,4 @@ from .evaluation_models import (
     EvaluationDataset,
     EvaluationResult,
 )
+from .retrieval_metrics_evaluator import RetrievalMetricsEvaluator

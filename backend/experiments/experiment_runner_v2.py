@@ -10,6 +10,7 @@ from evaluations.evaluation_models import (
     EvaluationResult,
 )
 from evaluations.quality_evaluator import QualityEvaluator
+from evaluations.retrieval_metrics_evaluator import RetrievalMetricsEvaluator
 from evaluations.evaluation_models import EvaluationResult
 from services.document_processor import DocumentProcessor
 from services.vector_store import VectorStore
@@ -26,6 +27,7 @@ class ExperimentRunner:
     def __init__(self) -> None:
         self.document_processor = DocumentProcessor()
         self._quality_evaluator = QualityEvaluator()
+        self._retrieval_metrics_evaluator = RetrievalMetricsEvaluator()
     def _evaluate_experiment_results(
         self,
         experiment_results: list[EvaluationResult],
@@ -104,6 +106,7 @@ class ExperimentRunner:
             pdf_path=pdf_path,
             chunk_size=config.chunk_size,
             chunk_overlap=config.chunk_overlap,
+            chunking_strategy=config.chunking_strategy,
         )
 
         vector_store = VectorStore()
@@ -148,8 +151,7 @@ class ExperimentRunner:
                 retrieval_time + generation_time
             )
 
-            results.append(
-                EvaluationResult(
+            evaluation_result = EvaluationResult(
                     question=sample.question,
                     expected_answer=sample.expected_answer,
                     generated_answer=response["answer"],
@@ -164,9 +166,19 @@ class ExperimentRunner:
                         "top_k": config.top_k,
                         "embedding_model": config.embedding_model,
                         "retriever_type": config.retriever_type,
+                        "chunking_strategy": config.chunking_strategy,
                     },
                 )
+            retrieval_metrics = self._retrieval_metrics_evaluator.evaluate(
+                retrieved_chunks=retrieved_context,
+                expected_answer=sample.expected_answer,
+                question=sample.question,
+                k=config.top_k,
             )
+            evaluation_result.recall_at_k = retrieval_metrics["recall_at_k"]
+            evaluation_result.precision_at_k = retrieval_metrics["precision_at_k"]
+            evaluation_result.mrr = retrieval_metrics["mrr"]
+            results.append(evaluation_result)
 
         return results
 
@@ -197,13 +209,32 @@ class ExperimentRunner:
             if count
             else 0
         )
+        average_recall_at_k = (
+            sum(result.recall_at_k or 0.0 for result in results) / count
+            if count
+            else 0.0
+        )
+        average_precision_at_k = (
+            sum(result.precision_at_k or 0.0 for result in results) / count
+            if count
+            else 0.0
+        )
+        mean_reciprocal_rank = (
+            sum(result.mrr or 0.0 for result in results) / count
+            if count
+            else 0.0
+        )
     
         return {
             "experiment_name": config.experiment_name,
             "chunk_size": config.chunk_size,
             "chunk_overlap": config.chunk_overlap,
+            "chunking_strategy": config.chunking_strategy,
             "average_retrieval_time": avg_retrieval,
             "average_generation_time": avg_generation,
+            "average_recall_at_k": average_recall_at_k,
+            "average_precision_at_k": average_precision_at_k,
+            "mean_reciprocal_rank": mean_reciprocal_rank,
             "total_questions_processed": count,
         }
 

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
-
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from services.chunking_strategies import create_chunking_strategy
 
 
 @dataclass(frozen=True)
@@ -22,32 +21,36 @@ class DocumentProcessorConfig:
 	Attributes:
 		chunk_size: Maximum number of characters in each chunk.
 		chunk_overlap: Number of overlapping characters between chunks.
+		chunking_strategy: Strategy used to split extracted text.
 	"""
 
 	chunk_size: int = 1000
 	chunk_overlap: int = 200
+	chunking_strategy: str = "recursive"
 
 
 class DocumentProcessor:
 	"""Process PDF documents into text chunks."""
 
-	def __init__(self, chunk_size: int = 1000, chunk_overlap: int = 200) -> None:
+	def __init__(
+		self,
+		chunk_size: int = 1000,
+		chunk_overlap: int = 200,
+		chunking_strategy: str = "recursive",
+	) -> None:
 		"""Initialize the document processor.
 
 		Args:
 			chunk_size: Maximum size of each chunk.
 			chunk_overlap: Overlap between consecutive chunks.
+			chunking_strategy: Chunking strategy identifier.
 		"""
-		if chunk_size <= 0:
-			raise ValueError("chunk_size must be greater than 0")
-		if chunk_overlap < 0:
-			raise ValueError("chunk_overlap must be greater than or equal to 0")
-		if chunk_overlap >= chunk_size:
-			raise ValueError("chunk_overlap must be smaller than chunk_size")
+		create_chunking_strategy(chunking_strategy, chunk_size, chunk_overlap)
 
 		self._config = DocumentProcessorConfig(
 			chunk_size=chunk_size,
 			chunk_overlap=chunk_overlap,
+			chunking_strategy=chunking_strategy,
 		)
 
 	def extract_text(self, pdf_path: str) -> str:
@@ -84,13 +87,15 @@ class DocumentProcessor:
 		text: str,
 		chunk_size: int | None = None,
 		chunk_overlap: int | None = None,
-	) -> List[str]:
+		chunking_strategy: str | None = None,
+	) -> list[str]:
 		"""Split text into configurable chunks.
 
 		Args:
 			text: The text to split.
 			chunk_size: Optional chunk size override.
 			chunk_overlap: Optional chunk overlap override.
+			chunking_strategy: Optional strategy override.
 
 		Returns:
 			A list of text chunks.
@@ -106,20 +111,18 @@ class DocumentProcessor:
 			resolved_chunk_overlap = (
 				chunk_overlap if chunk_overlap is not None else self._config.chunk_overlap
 			)
-
-			if resolved_chunk_size <= 0:
-				raise ValueError("chunk_size must be greater than 0")
-			if resolved_chunk_overlap < 0:
-				raise ValueError("chunk_overlap must be greater than or equal to 0")
-			if resolved_chunk_overlap >= resolved_chunk_size:
-				raise ValueError("chunk_overlap must be smaller than chunk_size")
-
-			splitter = RecursiveCharacterTextSplitter(
-				chunk_size=resolved_chunk_size,
-				chunk_overlap=resolved_chunk_overlap,
+			resolved_strategy = (
+				chunking_strategy
+				if chunking_strategy is not None
+				else self._config.chunking_strategy
 			)
-			return splitter.split_text(text)
-		except ValueError:
+			strategy = create_chunking_strategy(
+				resolved_strategy,
+				resolved_chunk_size,
+				resolved_chunk_overlap,
+			)
+			return strategy.split_text(text)
+		except (ValueError, NotImplementedError):
 			raise
 		except Exception as exc:
 			raise RuntimeError("Failed to create text chunks") from exc
@@ -129,13 +132,15 @@ class DocumentProcessor:
 		pdf_path: str,
 		chunk_size: int | None = None,
 		chunk_overlap: int | None = None,
-	) -> List[str]:
+		chunking_strategy: str | None = None,
+	) -> list[str]:
 		"""Extract text from a PDF and return its chunks.
 
 		Args:
 			pdf_path: Path to the PDF file.
 			chunk_size: Optional chunk size override.
 			chunk_overlap: Optional chunk overlap override.
+			chunking_strategy: Optional strategy override.
 
 		Returns:
 			A list of processed text chunks.
@@ -145,5 +150,6 @@ class DocumentProcessor:
 			text,
 			chunk_size=chunk_size,
 			chunk_overlap=chunk_overlap,
+			chunking_strategy=chunking_strategy,
 		)
 

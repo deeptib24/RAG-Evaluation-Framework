@@ -12,6 +12,7 @@ from experiments.experiment_runner_v2 import (
 )
 from experiments.experiment_runner import (
     ExperimentConfig,
+	build_chunking_strategy_matrix,
 )
 from evaluations.dataset_solar import SOLAR_DATASET
 
@@ -24,6 +25,7 @@ def _print_summary(summary: dict[str, Any]) -> None:
 	print(f"Experiment Name: {summary.get('experiment_name', '')}")
 	print(f"Chunk Size: {summary.get('chunk_size', '')}")
 	print(f"Chunk Overlap: {summary.get('chunk_overlap', '')}")
+	print(f"Chunking Strategy: {summary.get('chunking_strategy', 'recursive')}")
 	print(f"Average Retrieval Time: {summary.get('average_retrieval_time', 0.0):.4f}s")
 	print(f"Average Generation Time: {summary.get('average_generation_time', 0.0):.4f}s")
 	print(f"Total Questions Processed: {summary.get('total_questions_processed', 0)}")
@@ -46,6 +48,9 @@ def _print_summary(summary: dict[str, Any]) -> None:
 		f"Average Context Recall: "
 		f"{summary.get('average_context_recall', 0):.4f}"
 	)
+	print(f"Recall@K: {summary.get('average_recall_at_k', 0):.4f}")
+	print(f"Precision@K: {summary.get('average_precision_at_k', 0):.4f}")
+	print(f"MRR: {summary.get('mean_reciprocal_rank', 0):.4f}")
 	print()
 
 
@@ -72,58 +77,13 @@ def main() -> None:
 		"What factors affect solar power generation?",
 	]
 
-	configs: list[ExperimentConfig] = [
-		ExperimentConfig(
-			experiment_name="chunk_200",
-			chunk_size=200,
-			chunk_overlap=50,
-			top_k=5,
-			embedding_model="all-MiniLM-L6-v2",
-			retriever_type="similarity",
-		),
-		ExperimentConfig(
-			experiment_name="chunk_500",
-			chunk_size=500,
-			chunk_overlap=100,
-			top_k=5,
-			embedding_model="all-MiniLM-L6-v2",
-			retriever_type="similarity",
-		),
-		# ExperimentConfig(
-		# 	experiment_name="chunk_1000",
-		# 	chunk_size=1000,
-		# 	chunk_overlap=200,
-		# 	top_k=5,
-		# 	embedding_model="all-MiniLM-L6-v2",
-		# 	retriever_type="similarity",
-		# ),
-		# ExperimentConfig(
-		# 	experiment_name="topk_3",
-		# 	chunk_size=500,
-		# 	chunk_overlap=100,
-		# 	top_k=3,
-		# 	embedding_model="all-MiniLM-L6-v2",
-		# 	retriever_type="similarity",
-		# ),
-
-		# ExperimentConfig(
-		# 	experiment_name="topk_5",
-		# 	chunk_size=500,
-		# 	chunk_overlap=100,
-		# 	top_k=5,
-		# 	embedding_model="all-MiniLM-L6-v2",
-		# 	retriever_type="similarity",
-		# ),
-
-		# ExperimentConfig(
-		# 	experiment_name="topk_10",
-		# 	chunk_size=500,
-		# 	chunk_overlap=100,
-		# 	top_k=10,
-		# 	embedding_model="all-MiniLM-L6-v2",
-		# 	retriever_type="similarity",
-		# ),
-	]
+	configs: list[ExperimentConfig] = build_chunking_strategy_matrix(
+		chunk_sizes=[500],
+		chunk_overlap=100,
+		top_k=5,
+		embedding_model="all-MiniLM-L6-v2",
+		retriever_type="similarity",
+	)
 
 	try:
 		runner = ExperimentRunner()
@@ -144,6 +104,10 @@ def main() -> None:
 			print("Best Performing Experiment")
 			print("==========================")
 			print(f"Experiment Name: {best_experiment.get('experiment_name', '')}")
+			print(
+				f"Chunking Strategy: "
+				f"{best_experiment.get('chunking_strategy', 'recursive')}"
+			)
 			print(
 				f"Overall Score: "
 				f"{best_experiment.get('overall_score', 0):.4f}"
